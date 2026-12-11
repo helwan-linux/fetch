@@ -1,32 +1,35 @@
 #include <stdio.h>
 #include <string.h>
+#include "helfetch.h"
 
-void get_mem_info(char *buffer) {
-    // تعريف كل المتغيرات وتصفيرها لضمان عدم وجود قيم عشوائية
-    long total = 0, free = 0, buffers = 0, cached = 0, reclaimable = 0;
-    long s_total = 0, s_free = 0;
-    
+int hf_get_mem(hf_mem_t *m)
+{
+    memset(m, 0, sizeof *m);
     FILE *f = fopen("/proc/meminfo", "r");
-    if (!f) return;
+    if (!f) return 0;
 
+    unsigned long long total = 0, avail = 0, free_ = 0, buffers = 0, cached = 0, recl = 0;
+    unsigned long long st = 0, sf = 0, v;
+    int have_avail = 0;
     char line[256];
-    // لفة واحدة تقرأ كل سطر وتشوف هو تبع إيه
-    while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "MemTotal: %ld kB", &total) == 1) continue;
-        if (sscanf(line, "MemFree: %ld kB", &free) == 1) continue;
-        if (sscanf(line, "Buffers: %ld kB", &buffers) == 1) continue;
-        if (sscanf(line, "Cached: %ld kB", &cached) == 1) continue;
-        if (sscanf(line, "SReclaimable: %ld kB", &reclaimable) == 1) continue;
-        if (sscanf(line, "SwapTotal: %ld kB", &s_total) == 1) continue;
-        if (sscanf(line, "SwapFree: %ld kB", &s_free) == 1) continue;
+    while (fgets(line, sizeof line, f)) {
+        if      (sscanf(line, "MemTotal: %llu kB", &v) == 1)     total = v;
+        else if (sscanf(line, "MemAvailable: %llu kB", &v) == 1) { avail = v; have_avail = 1; }
+        else if (sscanf(line, "MemFree: %llu kB", &v) == 1)      free_ = v;
+        else if (sscanf(line, "Buffers: %llu kB", &v) == 1)      buffers = v;
+        else if (sscanf(line, "Cached: %llu kB", &v) == 1)       cached = v;
+        else if (sscanf(line, "SReclaimable: %llu kB", &v) == 1) recl = v;
+        else if (sscanf(line, "SwapTotal: %llu kB", &v) == 1)    st = v;
+        else if (sscanf(line, "SwapFree: %llu kB", &v) == 1)     sf = v;
     }
     fclose(f);
+    if (!total) return 0;
+    if (!have_avail) avail = free_ + buffers + cached + recl;
+    if (avail > total) avail = total;
 
-    // الحسبة البرمجية الصحيحة (Used RAM = Total - (Free + Buffers + Cached + Reclaimable))
-    long used = (total - free - buffers - cached - reclaimable) / 1024;
-    long s_used = (s_total - s_free) / 1024;
-
-    // طباعة النتيجة النهائية في الـ buffer
-    sprintf(buffer, "%ld/%ld MiB (Swap: %ld/%ld MiB)", 
-            used, total / 1024, s_used, s_total / 1024);
+    m->total_kb      = total;
+    m->used_kb       = total - avail;
+    m->swap_total_kb = st;
+    m->swap_used_kb  = st > sf ? st - sf : 0;
+    return 1;
 }

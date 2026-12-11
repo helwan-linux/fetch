@@ -1,78 +1,120 @@
+; ---------------------------------------------------------------------------
+; helfetch - CPU feature flags                    (x86_64, NASM, SysV ABI)
+;   void get_cpu_features_asm(char *out)   ; out >= 128 bytes
+;   Writes e.g. "SSE4.2, AES, AVX, AVX2, SHA, VT-x".  Table driven: to add a
+;   feature just add one FEAT line below.
+;
+;   Register slots collected on the stack:
+;     0 = CPUID.1:ECX   1 = CPUID.1:EDX   2 = CPUID.7.0:EBX
+;     3 = CPUID.7.0:ECX 4 = CPUID.80000001h:ECX
+; ---------------------------------------------------------------------------
+default rel
+
 section .text
-    global get_cpu_features_asm
+global get_cpu_features_asm
 
 get_cpu_features_asm:
     push rbx
-    push rdi
-    
-    mov r8, rdi             ; Tracking pointer
-    mov byte [r8], 0        ; Init empty string
+    push r12
+    sub  rsp, 32
+    mov  r11, rdi                   ; start of output (to know "is first item")
+    mov  r12, rdi                   ; write cursor
+    mov  byte [rdi], 0
 
-    ; Get Standard Features
-    mov eax, 1
+    xor  eax, eax                   ; clear the 5 register slots
+    mov  [rsp],      rax
+    mov  [rsp + 8],  rax
+    mov  [rsp + 16], rax
+    mov  [rsp + 24], rax
+
+    xor  eax, eax                   ; leaf 0 -> highest basic leaf
     cpuid
-    mov r10d, ecx           ; Features in ECX
-    mov r11d, edx           ; Features in EDX
-
-    ; SSE4.2 (Bit 20 of ECX)
-    test r10d, (1 << 20)
-    jz .skip_sse42
-    lea rsi, [rel str_sse42] ; استخدام rel للإشارة للعناوين النسبية
-    mov edx, len_sse42
-    call append_string
-.skip_sse42:
-
-    ; AES (Bit 25 of ECX)
-    test r10d, (1 << 25)
-    jz .skip_aes
-    lea rsi, [rel str_aes]
-    mov edx, len_aes
-    call append_string
-.skip_aes:
-
-    ; AVX (Bit 28 of ECX)
-    test r10d, (1 << 28)
-    jz .skip_avx
-    lea rsi, [rel str_avx]
-    mov edx, len_avx
-    call append_string
-.skip_avx:
-
-    ; Get Extended Features
-    mov eax, 7
-    xor ecx, ecx
+    mov  r8d, eax
+    cmp  r8d, 1
+    jb   .ext
+    mov  eax, 1
     cpuid
-    ; SHA (Bit 29 of EBX)
-    test ebx, (1 << 29)
-    jz .skip_sha
-    lea rsi, [rel str_sha]
-    mov edx, len_sha
-    call append_string
-.skip_sha:
+    mov  [rsp],     ecx
+    mov  [rsp + 4], edx
+    cmp  r8d, 7
+    jb   .ext
+    mov  eax, 7
+    xor  ecx, ecx
+    cpuid
+    mov  [rsp + 8],  ebx
+    mov  [rsp + 12], ecx
 
-    pop rdi
-    pop rbx
-    ret
+.ext:
+    mov  eax, 0x80000000
+    cpuid
+    cmp  eax, 0x80000001
+    jb   .scan
+    mov  eax, 0x80000001
+    cpuid
+    mov  [rsp + 16], ecx
 
-append_string:
-    cmp byte [rdi], 0
-    je .copy
-    mov byte [rdi], ','
-    inc rdi
-    mov byte [rdi], ' '
-    inc rdi
+.scan:
+    lea  rsi, [feature_table]
+.next:
+    movzx eax, byte [rsi]           ; register slot index
+    cmp  eax, 0xFF                  ; end marker
+    je   .finish
+    movzx ecx, byte [rsi + 1]       ; bit number
+    mov  edx, [rsp + rax * 4]
+    bt   edx, ecx
+    lea  rsi, [rsi + 2]             ; -> feature name
+    jnc  .skip
+
+    cmp  r12, r11                   ; first entry? no separator
+    je   .copy
+    mov  byte [r12],     ','
+    mov  byte [r12 + 1], ' '
+    add  r12, 2
 .copy:
-    mov rcx, rdx
-    rep movsb
-    mov byte [rdi], 0 ; Null terminate
+    mov  al, [rsi]
+    test al, al
+    jz   .copied
+    mov  [r12], al
+    inc  r12
+    inc  rsi
+    jmp  .copy
+.copied:
+    inc  rsi                        ; skip the name's NUL
+    jmp  .next
+
+.skip:
+    cmp  byte [rsi], 0
+    je   .skipped
+    inc  rsi
+    jmp  .skip
+.skipped:
+    inc  rsi
+    jmp  .next
+
+.finish:
+    mov  byte [r12], 0
+    add  rsp, 32
+    pop  r12
+    pop  rbx
     ret
 
 section .rodata
-    str_sse42  db "SSE4.2"
-    len_sse42  equ $ - str_sse42
-    str_aes    db "AES"
-    len_aes    equ $ - str_aes
-    str_avx    db "AVX"
-    len_avx    equ $ - str_avx
-    str_sha    db "SHA"
-    len_sha    equ $ - str_sha
+%macro FEAT 3                       ; slot, bit, name
+    db %1, %2, %3, 0
+%endmacro
+
+feature_table:
+    FEAT 0, 12, "FMA"
+    FEAT 0, 20, "SSE4.2"
+    FEAT 0, 25, "AES"
+    FEAT 0, 28, "AVX"
+    FEAT 0, 30, "RDRAND"
+    FEAT 2,  5, "AVX2"
+    FEAT 2,  8, "BMI2"
+    FEAT 2, 16, "AVX512"
+    FEAT 2, 29, "SHA"
+    FEAT 0,  5, "VT-x"
+    FEAT 4,  2, "AMD-V"
+    db 0xFF
+
+section .note.GNU-stack noalloc noexec nowrite progbits

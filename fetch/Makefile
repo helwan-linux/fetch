@@ -1,46 +1,45 @@
-# Helwan Linux Fetch Makefile
-CC = gcc
-AS = nasm
-CFLAGS = -Wall -O2 -no-pie
-ASFLAGS = -f elf64
+# helfetch - Helwan Linux system information tool
+CC      ?= gcc
+AS      := nasm
+CFLAGS  ?= -O2
+CFLAGS  += -Wall -Wextra -Wno-format-truncation -std=gnu11 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -MMD -MP
+ASFLAGS := -f elf64
+LDFLAGS += -Wl,-z,relro,-z,now,-z,noexecstack
 
-# قائمة الكائنات (Objects)
-OBJ = main.o \
-      cpu_info.o \
-      os_info.o \
-      pkg_info.o \
-      hw_extra.o \
-      bus_info.o \
-      cpu_features.o \
-      mem_info.o \
-      disk_info.o \
-      time_info.o \
-      gpu_info.o \
-      power_info.o
+PREFIX  ?= /usr
+DESTDIR ?=
+TARGET  := helfetch
 
-TARGET = helfetch
+C_SRC   := $(wildcard *.c)
+ASM_SRC := $(wildcard *.asm)
 
-# القاعدة الافتراضية
+OBJ     := $(C_SRC:.c=.o) $(ASM_SRC:.asm=.asm.o)
+
 all: $(TARGET)
 
-# الربط النهائي
 $(TARGET): $(OBJ)
-	@echo "Linking all high-performance modules..."
-	$(CC) $(OBJ) -no-pie -o $(TARGET)
-	@echo "Done! helfetch is ready."
+	$(CC) $(OBJ) $(LDFLAGS) -o $@
 
-# تجميع ملفات C
-%.o: %.c
+%.o: %.c helfetch.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# تجميع ملفات الأسمبلي
-%.o: %.asm
+%.asm.o: %.asm
+	@command -v $(AS) >/dev/null || { echo "error: nasm not found - install it (pacman -S nasm)"; exit 1; }
 	$(AS) $(ASFLAGS) $< -o $@
 
-# التنظيف وإعادة البناء
+run: $(TARGET)
+	./$(TARGET) --full
+
+install: $(TARGET)
+	install -Dm755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(TARGET)
+
 clean:
-	rm -f *.o $(TARGET)
+	rm -f *.o *.d $(TARGET)
 
 rebuild: clean all
 
-.PHONY: all clean rebuild
+-include $(C_SRC:.c=.d)
+.PHONY: all run install uninstall clean rebuild

@@ -1,19 +1,18 @@
 https://github.com/helwan-linux/fetch
 
-
-📁 fetch/
-├── 📄 Makefile
-├── 📄 bus_info.asm
-├── 📄 cpu_features.asm
-├── 📄 cpu_info.asm
-├── 📄 disk_info.c
-├── 📄 extra_info.c
-├── 📄 gpu_info.c
-├── 📄 hw_extra.c
-├── 📄 main.c
-├── 📄 mem_info.c
-├── 📄 os_info.c
-├── 📄 pkg_info.c
-├── 📄 power_info.c
-├── 📄 time_info.c
-└── 📄 update_info.c
+fetch/
+├── Makefile          build / install (wildcard-based, hardened flags)
+├── helfetch.h        shared types + prototypes
+├── main.c            options, data collection, JSON/text switch
+├── render.c          logos, truecolor gradient, bars, layout, JSON
+├── util.c            file/string helpers
+├── os_info.c         distro, host, kernel, uptime, shell, DE, display, net, boot
+├── pkg_info.c        pacman / dpkg / flatpak counts, last update
+├── cpu_info.c        cores, freq, temp, cache, microcode
+├── gpu_info.c        GPU model via pci.ids, driver, VRAM, temp, load
+├── mem_info.c        RAM + swap (MemAvailable based)
+├── disk_info.c       real mounts, btrfs-safe de-duplication
+├── power_info.c      battery %, time left, health, power, limit
+├── cpu_id.asm        CPUID brand + vendor
+├── cpu_features.asm  table-driven CPUID feature flags
+└── bus_info.asm      RDTSC cycle counter

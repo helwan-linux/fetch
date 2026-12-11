@@ -1,133 +1,196 @@
+#define _GNU_SOURCE
+#include <getopt.h>
 #include <stdio.h>
-#include <string.h>
 #include <stdlib.h>
-#include <sys/stat.h>
+#include <string.h>
+#include <sys/utsname.h>
 #include <time.h>
+#include "helfetch.h"
 
-// استدعاء الدوال الخارجية من ملفات الـ C والـ Assembly
-extern int count_pacman_pkgs();
-extern float get_cpu_temp();
-extern void get_kernel_version(char *buffer);
-extern void get_cpu_brand_asm(char *buffer);
-extern void get_cpu_features_asm(char *buffer);
-extern void get_mem_info(char *buffer);
-extern void get_disk_info(char *buffer);
-extern void get_uptime_info(char *buffer);
-extern void get_gpu_info(char *buffer);
-extern void get_battery_info(char *buffer);
-
-// --- خدمات النظام العميقة (المضافة حديثاً) ---
-
-void get_boot_mode(char *buffer) {
-    struct stat s;
-    if (stat("/sys/firmware/efi", &s) == 0) strcpy(buffer, "UEFI (GPT)");
-    else strcpy(buffer, "Legacy (BIOS/MBR)");
+static void fmt_bytes(unsigned long long b, char *o, size_t sz)
+{
+    if (b >= 1ULL << 40)      snprintf(o, sz, "%.2f TiB", b / 1099511627776.0);
+    else if (b >= 1ULL << 30) snprintf(o, sz, "%.1f GiB", b / 1073741824.0);
+    else                      snprintf(o, sz, "%llu MiB", b >> 20);
 }
 
-void get_gcc_version(char *buffer) {
-    FILE *f = popen("gcc -dumpversion 2>/dev/null", "r");
-    if (f) {
-        if (fgets(buffer, 16, f)) buffer[strcspn(buffer, "\n")] = 0;
-        pclose(f);
-    } else strcpy(buffer, "N/A");
+static void usage(void)
+{
+    puts("helfetch " HF_VERSION " - fast system information (C + x86_64 assembly)\n"
+         "\n"
+         "Usage: helfetch [options]\n"
+         "  -f, --full         full view (default): CPU flags, load, network, ...\n"
+         "  -s, --compact      short view only\n"
+         "  -j, --json         machine-readable JSON output\n"
+         "  -l, --logo NAME    helwan | arch | tux | none   (or env HELFETCH_LOGO)\n"
+         "  -n, --no-logo      hide the logo\n"
+         "  -c, --no-color     plain text (also honours NO_COLOR)\n"
+         "  -p, --no-palette   hide the colour blocks\n"
+         "      --color        force colour even when piped\n"
+         "      --list-logos   list available logos\n"
+         "      --bench        print timing (ms + TSC cycles) to stderr\n"
+         "  -v, --version      show version\n"
+         "  -h, --help         show this help");
 }
 
-void get_last_update(char *buffer) {
-    struct stat attr;
-    if (stat("/var/log/pacman.log", &attr) == 0) {
-        strftime(buffer, 20, "%Y-%m-%d %H:%M", localtime(&attr.st_mtime));
-    } else strcpy(buffer, "Unknown");
-}
+int main(int argc, char **argv)
+{
+    int full = 1, json = 0, no_logo = 0, palette = 1, bench = 0;
+    int color = hf_detect_color();
+    const char *logo_req = getenv("HELFETCH_LOGO");
 
-void get_entropy(char *buffer) {
-    FILE *f = fopen("/proc/sys/kernel/random/entropy_avail", "r");
-    if (f) {
-        int val;
-        if (fscanf(f, "%d", &val) == 1) sprintf(buffer, "%d bits", val);
-        fclose(f);
-    } else strcpy(buffer, "N/A");
-}
-
-void get_microcode(char *buffer) {
-    FILE *f = fopen("/proc/cpuinfo", "r");
-    if (f) {
-        char line[256];
-        while (fgets(line, sizeof(line), f)) {
-            if (strncmp(line, "microcode", 9) == 0) {
-                char *ptr = strchr(line, ':');
-                if (ptr) {
-                    strcpy(buffer, ptr + 2);
-                    buffer[strcspn(buffer, "\n")] = 0;
-                    fclose(f); return;
-                }
-            }
+    static const struct option opts[] = {
+        { "full", 0, 0, 'f' }, { "compact", 0, 0, 's' }, { "json", 0, 0, 'j' }, { "logo", 1, 0, 'l' },
+        { "no-logo", 0, 0, 'n' }, { "no-color", 0, 0, 'c' }, { "no-palette", 0, 0, 'p' },
+        { "color", 0, 0, 1000 }, { "list-logos", 0, 0, 1001 }, { "bench", 0, 0, 1002 },
+        { "version", 0, 0, 'v' }, { "help", 0, 0, 'h' }, { 0, 0, 0, 0 }
+    };
+    int c;
+    while ((c = getopt_long(argc, argv, "fsjl:ncpvh", opts, NULL)) != -1) {
+        switch (c) {
+        case 'f': full = 1; break;
+        case 's': full = 0; break;
+        case 'j': json = 1; break;
+        case 'l': logo_req = optarg; break;
+        case 'n': no_logo = 1; break;
+        case 'c': color = 0; break;
+        case 'p': palette = 0; break;
+        case 1000: color = 1; break;
+        case 1001: hf_list_logos(); return 0;
+        case 1002: bench = 1; break;
+        case 'v': puts("helfetch " HF_VERSION); return 0;
+        case 'h': usage(); return 0;
+        default:  usage(); return 2;
         }
-        fclose(f);
     }
-    strcpy(buffer, "Unknown");
-}
+    if (logo_req && *logo_req && !hf_logo_exists(logo_req)) {
+        fprintf(stderr, "helfetch: unknown logo '%s' (try --list-logos)\n", logo_req);
+        return 2;
+    }
 
-int main() {
-    char cpu[49], kernel[64], features[128], mem[128], disk[64], uptime[64];
-    char gpu[64], bat[64], entropy[32], microcode[32], last_upd[32], boot[32], gcc_v[32];
-    char vendor[64] = "Unknown", model[64] = "Unknown"; // تعريف المتغيرات الجديدة
-    
-    // 2. إضافة كود جلب بيانات الجهاز (قبل عمليات العرض)
-    FILE *fv = fopen("/sys/class/dmi/id/sys_vendor", "r");
-    if (fv) { if (fgets(vendor, sizeof(vendor), fv)) vendor[strcspn(vendor, "\n")] = 0; fclose(fv); }
-    
-    FILE *fm = fopen("/sys/class/dmi/id/product_name", "r");
-    if (fm) { if (fgets(model, sizeof(model), fm)) model[strcspn(model, "\n")] = 0; fclose(fm); }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    unsigned long long cyc0 = get_clock_cycles_asm();
 
-    // تنفيذ باقي عمليات جلب البيانات الموجودة أصلاً عندك
-    get_cpu_brand_asm(cpu);
-    
-    // تنفيذ كافة عمليات جلب البيانات
-    get_cpu_brand_asm(cpu);
-    get_kernel_version(kernel);
-    get_cpu_features_asm(features);
-    get_mem_info(mem);
-    get_disk_info(disk);
-    get_uptime_info(uptime);
-    get_gpu_info(gpu);
-    get_battery_info(bat);
-    get_entropy(entropy);
-    get_microcode(microcode);
-    get_last_update(last_upd);
-    get_boot_mode(boot);
-    get_gcc_version(gcc_v);
+    static hf_list_t L;
+    char buf[200], buf2[64];
+    struct utsname un;
+    uname(&un);
 
-    char *trimmed_cpu = cpu;
-    while (*trimmed_cpu == ' ') trimmed_cpu++;
-    gpu[strcspn(gpu, "\n")] = 0;
+    hf_distro_t distro;
+    hf_get_distro(&distro);
 
-    // واجهة العرض النهائية الاحترافية لـ Helwan Linux
-    printf("\n");
-    printf("\033[1;34m       _   _      \033[1;33m OS:       \033[0mHelwan Linux\n");
-    printf("\033[1;34m      | | | |      \033[1;33m Host:     \033[0m%s %s\n", vendor, model);
-    printf("\033[1;34m      | | | |     \033[1;33m Kernel:   \033[0m%s\n", kernel);
-    printf("\033[1;34m      | |_| |     \033[1;33m Uptime:   \033[0m%s\n", uptime);
-    printf("\033[1;34m      |  _  |     \033[1;33m Updated:  \033[0m%s\n", last_upd);
-    printf("\033[1;34m      | | | |     \033[1;33m Boot:     \033[0m%s\n", boot);
-    printf("\033[1;34m      | | | |     \033[1;33m Packages: \033[0m%d (pacman)\n", count_pacman_pkgs());
-    printf("\033[1;34m      |_| |_|     \033[1;33m Memory:   \033[0m%s\n", mem);
-    printf("\033[1;34m      |_| |_|     \033[1;33m Disk:     \033[0m%s\n", disk);
-    printf("\n");
-    printf("\033[1;34m                  \033[1;33m CPU:      \033[0m%s\n", trimmed_cpu);
-    printf("\033[1;34m                  \033[1;33m GPU:      \033[0m%s\n", gpu);
-    printf("\033[1;34m                  \033[1;33m Battery:  \033[0m%s\n", bat);
-    printf("\033[1;34m                  \033[1;33m Features: \033[0m%s\n", features[0] ? features : "Standard x86_64");
-    printf("\033[1;34m                  \033[1;33m Microcode:\033[0m %s\n", microcode);
-    printf("\033[1;34m                  \033[1;33m GCC:      \033[0m%s\n", gcc_v);
-    printf("\033[1;34m                  \033[1;33m Entropy:  \033[0m%s\n", entropy);
-    printf("\033[1;34m                  \033[1;33m Temp:     \033[0m%.1f°C\n", get_cpu_temp());
-    
-    // طباعة مربعات الألوان
-    printf("\n                  ");
-    for (int i = 0; i < 8; i++) printf("\033[4%dm   ", i); 
-    printf("\033[0m\n                  ");
-    for (int i = 0; i < 8; i++) printf("\033[10%dm   ", i);
-    printf("\033[0m\n\n");
+    /* ------------------------------------------------------- System --- */
+    hf_add_section(&L, "System");
+    hf_add(&L, "OS", -1, "%s %s", distro.name, un.machine);
+    if (hf_get_host(buf, sizeof buf))       hf_add(&L, "Host", -1, "%s", buf);
+    hf_get_kernel(buf, sizeof buf);         hf_add(&L, "Kernel", -1, "%s", buf);
+    hf_get_uptime(buf, sizeof buf);         hf_add(&L, "Uptime", -1, "%s", buf);
+    if (hf_get_packages(buf, sizeof buf))   hf_add(&L, "Packages", -1, "%s", buf);
+    if (hf_get_last_update(buf, sizeof buf)) hf_add(&L, "Updated", -1, "%s", buf);
+    if (hf_get_shell(buf, sizeof buf))      hf_add(&L, "Shell", -1, "%s", buf);
+    if (hf_get_desktop(buf, sizeof buf))    hf_add(&L, "Desktop", -1, "%s", buf);
+    if (hf_get_display(buf, sizeof buf))    hf_add(&L, "Display", -1, "%s", buf);
+    if (hf_get_terminal(buf, sizeof buf))   hf_add(&L, "Terminal", -1, "%s", buf);
+    hf_get_boot(buf, sizeof buf);           hf_add(&L, "Boot", -1, "%s", buf);
 
+    /* ----------------------------------------------------- Hardware --- */
+    hf_add_section(&L, "Hardware");
+    hf_cpu_t cpu;
+    hf_get_cpu(&cpu);
+    if (cpu.max_ghz > 0)
+        hf_add(&L, "CPU", -1, "%s (%dC/%dT) @ %.2f GHz", cpu.brand, cpu.cores, cpu.threads, cpu.max_ghz);
+    else
+        hf_add(&L, "CPU", -1, "%s (%dC/%dT)", cpu.brand, cpu.cores, cpu.threads);
+    if (cpu.temp_c >= 0) hf_add(&L, "CPU Temp", -1, "%.0f°C", cpu.temp_c);
+
+    hf_gpu_t gpus[4];
+    int ng = hf_get_gpus(gpus, 4);
+    for (int i = 0; i < ng; i++) {
+        char key[16], val[200];
+        size_t n = (size_t)snprintf(val, sizeof val, "%s", gpus[i].name);
+        if (gpus[i].driver[0]) n += (size_t)snprintf(val + n, sizeof val - n, " [%s]", gpus[i].driver);
+        if (n < sizeof val && gpus[i].vram[0]) n += (size_t)snprintf(val + n, sizeof val - n, ", %s", gpus[i].vram);
+        if (n < sizeof val && gpus[i].temp[0]) n += (size_t)snprintf(val + n, sizeof val - n, ", %s", gpus[i].temp);
+        if (n < sizeof val && gpus[i].busy >= 0) snprintf(val + n, sizeof val - n, ", %d%% load", gpus[i].busy);
+        if (i == 0) snprintf(key, sizeof key, "GPU"); else snprintf(key, sizeof key, "GPU %d", i + 1);
+        hf_add(&L, key, -1, "%s", val);
+    }
+
+    hf_mem_t mem;
+    if (hf_get_mem(&mem)) {
+        char u[24], t[24];
+        hf_fmt_kib(mem.used_kb, u, sizeof u);
+        hf_fmt_kib(mem.total_kb, t, sizeof t);
+        hf_add(&L, "Memory", (int)(mem.used_kb * 100 / mem.total_kb), "%s / %s", u, t);
+        if (mem.swap_total_kb) {
+            hf_fmt_kib(mem.swap_used_kb, u, sizeof u);
+            hf_fmt_kib(mem.swap_total_kb, t, sizeof t);
+            hf_add(&L, "Swap", (int)(mem.swap_used_kb * 100 / mem.swap_total_kb), "%s / %s", u, t);
+        }
+    }
+
+    hf_disk_t disks[6];
+    int nd = hf_get_disks(disks, 6, full);
+    for (int i = 0; i < nd; i++) {
+        char u[24], t[24], key[20];
+        fmt_bytes(disks[i].used, u, sizeof u);
+        fmt_bytes(disks[i].total, t, sizeof t);
+        snprintf(key, sizeof key, "Disk (%.12s)", disks[i].mount);
+        hf_add(&L, key, (int)(disks[i].used * 100 / disks[i].total), "%s / %s (%s)", u, t, disks[i].fs);
+    }
+
+    hf_batt_t bat;
+    hf_get_battery(&bat);
+    if (bat.present) {
+        char extra[120] = "";
+        size_t n = 0;
+        if (bat.minutes_left >= 0)
+            n += (size_t)snprintf(extra + n, sizeof extra - n, ", %dh %02dm %s", bat.minutes_left / 60,
+                                  bat.minutes_left % 60, !strcmp(bat.status, "Charging") ? "to full" : "left");
+        if (full) {
+            if (bat.power_w >= 0 && n < sizeof extra) n += (size_t)snprintf(extra + n, sizeof extra - n, ", %.1f W", bat.power_w);
+            if (bat.health >= 0 && n < sizeof extra)  n += (size_t)snprintf(extra + n, sizeof extra - n, ", health %d%%", bat.health);
+            if (bat.cycles >= 0 && n < sizeof extra)  n += (size_t)snprintf(extra + n, sizeof extra - n, ", %d cycles", bat.cycles);
+        }
+        if (bat.limit >= 0 && n < sizeof extra) snprintf(extra + n, sizeof extra - n, ", limit %d%%", bat.limit);
+        hf_add(&L, "Battery", bat.capacity, "%s%s", bat.status, extra);
+    }
+
+    /* --------------------------------------------------- Details (-f) --- */
+    if (full) {
+        hf_add_section(&L, "Details");
+        hf_add(&L, "Vendor", -1, "%s", cpu.vendor);
+        if (cpu.features[0])  hf_add(&L, "Features", -1, "%s", cpu.features);
+        if (cpu.cache[0])     hf_add(&L, "Cache", -1, "%s", cpu.cache);
+        if (cpu.governor[0])  hf_add(&L, "Governor", -1, "%s", cpu.governor);
+        if (cpu.microcode[0]) hf_add(&L, "Microcode", -1, "%s", cpu.microcode);
+        hf_get_init(buf, sizeof buf);   hf_add(&L, "Init", -1, "%s", buf);
+        hf_get_load(buf, sizeof buf);   hf_add(&L, "Load", -1, "%s", buf);
+        int procs = hf_get_procs();
+        if (procs >= 0) hf_add(&L, "Processes", -1, "%d", procs);
+        if (hf_get_locale(buf, sizeof buf))  hf_add(&L, "Locale", -1, "%s", buf);
+        if (hf_get_entropy(buf2, sizeof buf2)) hf_add(&L, "Entropy", -1, "%s", buf2);
+        if (hf_get_net(buf, sizeof buf)) hf_add(&L, "Network", -1, "%s", buf);
+    } else if (cpu.features[0]) {
+        hf_add_section(&L, "CPU");
+        hf_add(&L, "Features", -1, "%s", cpu.features);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    unsigned long long cyc1 = get_clock_cycles_asm();
+
+    if (json) {
+        hf_render_json(&L);
+    } else {
+        hf_opts_t o = { color, palette, NULL };
+        o.logo = no_logo ? "none" : hf_pick_logo(logo_req, &distro);
+        hf_render(&L, &o);
+    }
+
+    if (bench) {
+        double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+        fprintf(stderr, "collected in %.2f ms (%llu TSC cycles)\n", ms, cyc1 - cyc0);
+    }
     return 0;
 }
