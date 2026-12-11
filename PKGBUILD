@@ -2,7 +2,7 @@
 # Project: Helwan Linux System Fetch Tool
 
 pkgname=helfetch
-pkgver=2.0.4
+pkgver=2.0.5
 pkgrel=1
 pkgdesc="A fast, beautiful system information tool written in C and x86_64 Assembly for Helwan Linux"
 arch=('x86_64')

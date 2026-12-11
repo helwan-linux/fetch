@@ -7,7 +7,7 @@
 
 #include <stddef.h>
 
-#define HF_VERSION "2.0.4"
+#define HF_VERSION "2.0.5"
 
 /* ---------------------------------------------------------------- asm --- */
 extern void get_cpu_brand_asm(char *buf);          /* >= 49 bytes, NUL-terminated  */

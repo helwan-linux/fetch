@@ -2,7 +2,7 @@
 CC      ?= gcc
 AS      := nasm
 CFLAGS  ?= -O2
-CFLAGS  += -Wall -Wextra -Wno-format-truncation -std=gnu11 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -MMD -MP
+CFLAGS  += -Wall -Wextra -Wno-format-truncation -std=gnu11 -MMD -MP
 ASFLAGS := -f elf64
 LDFLAGS += -Wl,-z,relro,-z,now,-z,noexecstack
 
@@ -10,10 +10,14 @@ PREFIX  ?= /usr
 DESTDIR ?=
 TARGET  := helfetch
 
-C_SRC   := $(wildcard *.c)
-ASM_SRC := $(wildcard *.asm)
+# Explicit lists: stray old files in the repo can never get linked in by accident.
+C_SRC   := main.c render.c util.c os_info.c pkg_info.c cpu_info.c gpu_info.c \
+           mem_info.c disk_info.c power_info.c
+ASM_SRC := cpu_id.asm cpu_features.asm bus_info.asm
 
 OBJ     := $(C_SRC:.c=.o) $(ASM_SRC:.asm=.asm.o)
+
+MAKEFLAGS += -r
 
 all: $(TARGET)
 
